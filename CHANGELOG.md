@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Send queued late findings in an agent-only follow-up after the current turn ends. The answer to your message stays last in its turn. Advisor identifies the reviewer as the sender (#56).
+- Apply the current **Minimum severity** to queued findings and the pending advice banner. Lower-severity findings stay in review history and remain unsent while below the threshold (#56).
+
+Requires BB 0.49.0 or later and plugin SDK 0.6.132 or later.
+
 ## 0.1.20
 
 - Report a reviewer that fails as a failed wait, not a timeout. When the reviewer thread stopped in error before returning a review, Advisor recorded "the review did not finish within 300s" and suggested raising "Review timeout", although the wait had ended within seconds: 24 such entries in one log ended after 0.5 to 5.6 seconds. The ledger and log now say the wait for the reviewer failed and give its error, also when the short grace wait after it reaches its own deadline. The timeout message and its advice to raise the setting are kept for reviews that really run out of time (#54 by @k0d3r1s).

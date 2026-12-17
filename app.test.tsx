@@ -582,7 +582,7 @@ describe("advisor panel", () => {
     // are three different facts and must read differently.
     expect(
       await q(slot).findByText(
-        "Queued — goes to the agent with your next message",
+        "Queued for a separate follow-up",
       ),
     ).toBeTruthy();
     expect(await q(slot).findByText(/^Sent to the agent/)).toBeTruthy();

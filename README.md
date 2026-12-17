@@ -52,7 +52,7 @@ Advisor reviews a thread through three complementary paths:
    and returns concrete findings the agent must address before completing.
 2. **Post-turn review** — after a primary thread goes idle with a completed
    public answer, the reviewer checks that answer and the work it claims.
-   Actionable late findings are sent to the agent when its next turn starts.
+   Actionable late findings go to the agent in a separate follow-up.
    A turn that already ran the tool is not reviewed again after it goes idle.
    A turn that ends while work it started is still running is not reviewed on
    its own: a child thread that is still running, a background agent or
@@ -83,11 +83,12 @@ results that have not come back, or a status the evidence contradicts, is.
 
 A late finding stays attached to the completed turn and offers **Fix in new
 turn**, which starts an agent-only corrective follow-up with the finding
-already in context. Unresolved findings are also sent into the turn your next
-message starts, as an agent-only Advisor message. If that turn finishes before
-the agent reads the message, the agent picks it up in a short follow-up turn.
-When more than one finding is queued, Advisor carries the whole bounded queue
-into that turn — delivering one finding never silently consumes its siblings.
+already in context. If you leave a finding queued, Advisor waits for
+your next turn and sends it in an agent-only follow-up after that turn ends.
+Your answer stays last in its turn. Advisor checks **Minimum severity** when
+queuing the follow-up. Lower-severity findings stay in the review history
+and can be sent if you lower the threshold while they are still pending.
+Eligible findings travel together, up to 20 per follow-up.
 Advice older than 24 hours is retired rather than sent stale.
 
 ## Install
@@ -113,7 +114,7 @@ All settings live in **Settings → Extensions → Advisor**.
 | Setting | Default | Notes |
 | --- | --- | --- |
 | Enable advisor | on | Requires an independent review before an agent completes substantial work. |
-| Review completed turns | on | Post-turn review; late findings carry into the next turn. |
+| Review completed turns | on | Post-turn review with a separate follow-up for late findings. |
 | Completed-turn schedule | Substantive turns | Which completed turns get a review. See [Completed-turn schedule](#completed-turn-schedule). |
 | Review plugin-created threads | on | Review threads other plugins start, such as bot coordinators, Auto Effort workers and automation workers. See [Which threads are reviewed](#which-threads-are-reviewed). |
 | Auto-continue on late findings | **off** | See below. |
@@ -212,8 +213,8 @@ next due review; use **Review now** to review them at once. The mandatory
 Your own visible threads are reviewed while Advisor is on for them. With
 **Review plugin-created threads** on, threads other plugins start are
 reviewed the same way, visible or hidden: they get the `advisor_review` tool
-and its instructions, completed-turn reviews, and late findings in their next
-turn. Some plugin threads are never reviewed, whatever the settings:
+and its instructions, completed-turn reviews, and late findings in a separate
+follow-up. Some plugin threads are never reviewed, whatever the settings:
 
 - Advisor's own reviewer threads, so a reviewer never reviews itself or
   starts a reviewer of its own;
@@ -293,7 +294,7 @@ stateDiagram-v2
     direction LR
     state "Re-raised" as Reraised
     [*] --> Queued : advisor raises a finding
-    Queued --> Sent : tool result or next-turn injection
+    Queued --> Sent : tool result or separate follow-up
     Sent --> Reraised : flagged again
     Reraised --> Sent : held at strongest severity
     Sent --> Closed : advisor re-checks and closes
@@ -306,10 +307,8 @@ stateDiagram-v2
 Every finding carries its own lifecycle, shown in the thread panel:
 
 - **Queued** — found, but its text has not reached the primary agent yet.
-- **Sent to the agent** — set at the two moments the finding is actually
-  handed over: the tool result, and the Advisor message sent into the next
-  turn. *Sent is not resolved* — it only means the agent has seen the
-  text.
+- **Sent to the agent** means the tool returned the finding or bb accepted
+  the follow-up. The finding stays open until it is resolved.
 - **Re-raised N×** — the advisor flagged it again after weighing any
   explanation given since, and still considers it open. It re-raises a
   finding for a reason in the newest work (a check that bears on it failed, a
@@ -484,8 +483,8 @@ when the turn ended. It answers:
 | `off` | Advisor does not review this thread's completed turns: it is switched off for the thread, completed-turn review is off, or the thread is not reviewed |
 
 `timeoutSeconds` is the current **Review timeout**, so a caller can bound its
-wait. The RPC only reads; Advisor itself still queues an open finding for the
-thread's next turn.
+wait. The RPC only reads; Advisor itself still queues an open finding for a
+separate follow-up.
 
 ## Security and trust
 

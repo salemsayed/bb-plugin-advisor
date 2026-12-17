@@ -181,26 +181,22 @@ async function loadAutoAdvisor(output: string) {
 
 type AdvisorHarness = Awaited<ReturnType<typeof loadAdvisor>>["harness"];
 
-function steers(harness: AdvisorHarness, threadId: string) {
+function primaryMessages(harness: AdvisorHarness, threadId: string) {
   return harness.sdk.callsTo("threads.send").flatMap(([call]) => {
     const send = call as {
       threadId: string;
       mode: string;
       input: { text: string; visibility?: string }[];
     };
-    return send.threadId === threadId && send.mode === "steer" ? [send] : [];
+    return send.threadId === threadId ? [send] : [];
   });
 }
 
-/**
- * Start a turn the way bb does: the session's configuration resolves, then the
- * thread goes active. Returns what Advisor steered into that turn, or null.
- */
 async function startTurn(
   harness: AdvisorHarness,
   threadId = "thread-primary",
 ): Promise<string | null> {
-  const before = steers(harness, threadId).length;
+  const before = primaryMessages(harness, threadId).length;
   const thread = makeThreadResponse({
     id: threadId,
     projectId: "project-test",
@@ -217,7 +213,7 @@ async function startTurn(
   const { errors } = await harness.emitThreadEvent("thread.active", { thread });
   harness.sdk.stub("threads.get", idleThread);
   expect(errors).toEqual([]);
-  const sent = steers(harness, threadId);
+  const sent = primaryMessages(harness, threadId);
   return sent.length > before ? sent[sent.length - 1]!.input[0]!.text : null;
 }
 
@@ -810,7 +806,7 @@ END_ADVISOR_RESULT`);
 });
 
 describe("post-turn advisor", () => {
-  it("carries an actionable completed-turn review into the next primary turn", async () => {
+  it("queues actionable advice behind the next primary turn as the reviewer", async () => {
     const { harness } = await loadAutoAdvisor(`ADVISOR_RESULT
 severity: blocker
 summary: The claimed test did not run
@@ -830,6 +826,11 @@ END_ADVISOR_RESULT`);
     });
 
     const nextTurn = await startTurn(harness);
+    expect(primaryMessages(harness, "thread-primary")).toMatchObject([{
+      mode: "queue-if-active",
+      senderThreadId: "thread-advisor",
+      input: [{ visibility: "agent-only" }],
+    }]);
     expect(nextTurn).toContain("late independent review");
     expect(nextTurn).toContain("The claimed test did not run");
     // A running session ignores changed instructions, so they never carry it.
@@ -1190,7 +1191,7 @@ details:
 resolved: none
 END_ADVISOR_RESULT`;
 
-  it("carries every queued finding into the next turn and marks each sent", async () => {
+  it("queues findings together in one follow-up and marks each sent", async () => {
     const { harness, setTimelineSeq, setAdvisorOutput } = await loadAutoAdvisor(
       finding("blocker", "first-open", "First queued finding"),
     );
@@ -1223,6 +1224,30 @@ END_ADVISOR_RESULT`;
         .map((review) => review.sentAt),
     ).toEqual([expect.any(Number), expect.any(Number)]);
 
+    expect(await startTurn(harness)).toBeNull();
+  });
+
+  it("checks the current threshold for each queued finding and keeps withheld advice unsent", async () => {
+    const { harness, setTimelineSeq, setAdvisorOutput } = await loadAutoAdvisor(
+      finding("concern", "minor", "Withheld concern"),
+    );
+    const idle = () => harness.emitThreadEvent("thread.idle", {
+      thread: makeThreadResponse({ id: "thread-primary", visibility: "visible" }),
+      lastAssistantText: "Done.",
+    });
+    await idle();
+    setTimelineSeq(43);
+    setAdvisorOutput(finding("blocker", "major", "Eligible blocker"));
+    await idle();
+    await harness.setSettings({ severityThreshold: "blocker" });
+    const text = await startTurn(harness);
+    expect(text).toContain("Eligible blocker");
+    expect(text).not.toContain("Withheld concern");
+    expect(await harness.callRpc("pendingAdvice", { threadId: "thread-primary" }))
+      .toEqual({ advice: null });
+    expect(await startTurn(harness)).toBeNull();
+    await harness.setSettings({ severityThreshold: "concern" });
+    expect(await startTurn(harness)).toContain("Withheld concern");
     expect(await startTurn(harness)).toBeNull();
   });
 
@@ -1293,7 +1318,7 @@ END_ADVISOR_RESULT`;
     const briefing = await startTurn(harness);
     expect(briefing).toContain("switched on for this thread");
     expect(briefing).toContain("MUST call advisor_review");
-    expect(steers(harness, "thread-primary").at(-1)?.input[0]?.visibility).toBe("agent-only");
+    expect(primaryMessages(harness, "thread-primary").at(-1)?.input[0]?.visibility).toBe("agent-only");
 
     expect(await startTurn(harness)).toBeNull();
   });
@@ -1327,6 +1352,18 @@ END_ADVISOR_RESULT`;
     expect(pending.advice).not.toBeNull();
   });
 
+  it("keeps late advice out of a simultaneous policy steer", async () => {
+    const { harness } = await postTurnFinding();
+    await harness.setSettings({ enabled: false });
+    await harness.setSettings({ enabled: true });
+    await startTurn(harness);
+    const messages = primaryMessages(harness, "thread-primary");
+    expect(messages.map((message) => message.mode)).toEqual(["steer", "queue-if-active"]);
+    expect(messages[0]?.input[0]?.text).toContain("switched on");
+    expect(messages[0]?.input[0]?.text).not.toContain("The claimed test did not run");
+    expect(messages[1]?.input[0]?.text).toContain("The claimed test did not run");
+  });
+
   it("keeps findings queued when the turn is over before the briefing goes out", async () => {
     const { harness } = await postTurnFinding();
 
@@ -1334,7 +1371,7 @@ END_ADVISOR_RESULT`;
     await harness.emitThreadEvent("thread.active", {
       thread: makeThreadResponse({ id: "thread-primary", visibility: "visible", status: "active" }),
     });
-    expect(steers(harness, "thread-primary")).toEqual([]);
+    expect(primaryMessages(harness, "thread-primary")).toEqual([]);
     expect(await startTurn(harness)).toContain("The claimed test did not run");
   });
 
@@ -1399,7 +1436,7 @@ END_ADVISOR_RESULT`;
     ]) {
       harness.sdk.stub("threads.get", async () => thread);
       await harness.emitThreadEvent("thread.active", { thread });
-      expect(steers(harness, thread.id)).toEqual([]);
+      expect(primaryMessages(harness, thread.id)).toEqual([]);
     }
   });
 });
