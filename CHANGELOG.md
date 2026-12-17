@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.21
 
 - Send queued late findings in an agent-only follow-up after the current turn ends. The answer to your message stays last in its turn. Advisor identifies the reviewer as the sender (#56).
 - Apply the current **Minimum severity** to queued findings and the pending advice banner. Lower-severity findings stay in review history and remain unsent while below the threshold (#56).
