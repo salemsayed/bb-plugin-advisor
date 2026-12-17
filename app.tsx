@@ -117,7 +117,7 @@ function lifecycleOf(
     };
   }
   return {
-    text: "Queued — goes to the agent with your next message",
+    text: "Queued for a separate follow-up",
     tone: "text-subtle-foreground",
   };
 }
@@ -798,8 +798,7 @@ function AdvisorComposerBanner() {
         ) : null}
       </p>
       <p className="mt-1 text-2xs text-subtle-foreground">
-        Start a corrective turn now, or it will be shared with the agent on
-        your next message.
+        Start a corrective turn now, or Advisor will follow up after your next turn.
       </p>
       <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
         <button

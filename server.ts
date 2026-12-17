@@ -724,21 +724,12 @@ function formatOutcome(outcome: AdvisorOutcome, toldBefore: boolean): string {
 }
 
 /** The message that brings a running agent up to date with Advisor. */
-function turnBriefing(tellPolicy: boolean, findings: readonly AdvisorFinding[]): string {
-  const parts: string[] = [];
-  if (tellPolicy) {
-    parts.push(
-      `Advisor was switched on for this thread after your session started. ${ADVISOR_POLICY} If ${ADVISOR_TOOL} is not among your tools yet, finish normally: Advisor still reviews each completed turn.`,
-    );
-  }
-  if (findings.length > 0) {
-    parts.push(
-      `A late independent review queue from previous turns contains:\n${findings
-        .map(formatReview)
-        .join("\n\n")}\nAddress every finding above before proceeding.`,
-    );
-  }
-  return parts.join("\n\n");
+const POLICY_BRIEFING = `Advisor was switched on for this thread after your session started. ${ADVISOR_POLICY} If ${ADVISOR_TOOL} is not among your tools yet, finish normally: Advisor still reviews each completed turn.`;
+
+function lateBriefing(findings: readonly AdvisorFinding[]): string {
+  return `A late independent review queue from previous turns contains:\n${findings
+    .map(formatReview)
+    .join("\n\n")}\nAddress every finding above before proceeding.`;
 }
 
 function describeError(error: unknown): string {
@@ -1043,7 +1034,7 @@ export default async function plugin(bb: BbPluginApi) {
     autoReview: {
       type: "boolean",
       label: "Review completed turns",
-      description: "Review every completed primary turn and carry late findings into its next turn.",
+      description: "Review completed turns and send late findings in a separate follow-up.",
       default: true,
     },
     reviewCadence: {
@@ -1593,7 +1584,10 @@ export default async function plugin(bb: BbPluginApi) {
     ).run(Date.now(), rowId);
   }
 
-  function readPendingAdvice(primaryThreadId: string): ReviewRow[] {
+  function readPendingAdvice(
+    primaryThreadId: string,
+    threshold = currentSettings.severityThreshold,
+  ): ReviewRow[] {
     return db
       .prepare(
         `SELECT ${REVIEW_COLUMNS}
@@ -1611,7 +1605,9 @@ export default async function plugin(bb: BbPluginApi) {
       .all(primaryThreadId)
       .flatMap((candidate) => {
         const parsed = reviewRowSchema.safeParse(candidate);
-        return parsed.success && !chainIsResolved(parsed.data)
+        return parsed.success &&
+          meetsThreshold(parsed.data.severity, threshold) &&
+          !chainIsResolved(parsed.data)
           ? [parsed.data]
           : [];
       });
@@ -2253,7 +2249,7 @@ export default async function plugin(bb: BbPluginApi) {
       const chainId = chainKeyOf(row);
       // readPendingAdvice excludes settled chains, so the chain's pending rows
       // must be collected before the root below is settled.
-      const pendingInChain = readPendingAdvice(threadId).filter(
+      const pendingInChain = readPendingAdvice(threadId, "nit").filter(
         (candidate) => chainKeyOf(candidate) === chainId,
       );
       // Dismissing settles the whole chain the way the panel's resolveFinding
@@ -2322,7 +2318,7 @@ export default async function plugin(bb: BbPluginApi) {
       }
 
       if (resolved) {
-        const pendingInChain = readPendingAdvice(threadId).filter(
+        const pendingInChain = readPendingAdvice(threadId, "nit").filter(
           (candidate) => chainKeyOf(candidate) === chainId,
         );
         for (const pending of pendingInChain) {
@@ -3967,12 +3963,6 @@ export default async function plugin(bb: BbPluginApi) {
   /** Threads with a briefing on its way, so a repeated event cannot send two. */
   const briefingThreads = new Set<string>();
 
-  /**
-   * Brief a turn that just started with queued late findings, and with the
-   * Advisor policy when Advisor was switched on after the agent's session
-   * began. Both travel as a message because a running session ignores changed
-   * instructions.
-   */
   bb.events.on("thread.active", async ({ thread }) => {
     if (waitingForChildren.delete(thread.id)) publishThreadChanged(thread.id);
     if (
@@ -3983,25 +3973,41 @@ export default async function plugin(bb: BbPluginApi) {
       return;
     }
     const tellPolicy = policyBriefingDue(thread.id);
-    const findings = readPendingAdvice(thread.id).slice(0, MAX_PENDING_ADVICE_PER_TURN);
-    if (!tellPolicy && findings.length === 0) return;
+    if (!tellPolicy && readPendingAdvice(thread.id).length === 0) return;
 
     briefingThreads.add(thread.id);
     try {
-      // A steer to a thread whose turn already ended would start a new turn
-      // rather than join this one.
       const current = await bb.sdk.threads.get({ threadId: thread.id });
-      if (current.status !== "active") return;
-      if (await turnIsCompaction(thread.id)) return;
+      if (current.status !== "active" || (await turnIsCompaction(thread.id))) return;
+      if (tellPolicy) {
+        await bb.sdk.threads.send({
+          threadId: thread.id,
+          mode: "steer",
+          input: [
+            {
+              type: "text",
+              visibility: "agent-only",
+              text: POLICY_BRIEFING,
+              mentions: [],
+            },
+          ],
+        });
+        recordPolicyTold(thread.id);
+      }
+      if (!advisorEnabledFor(thread.id)) return;
+      const findings = readPendingAdvice(thread.id).slice(0, MAX_PENDING_ADVICE_PER_TURN);
+      const first = findings[0];
+      if (!first) return;
+      const senderThreadId = first.advisor_thread_id || readAdvisorThreadId(thread.id);
       await bb.sdk.threads.send({
         threadId: thread.id,
-        mode: "steer",
+        mode: "queue-if-active",
+        ...(senderThreadId ? { senderThreadId } : {}),
         input: [
           {
             type: "text",
             visibility: "agent-only",
-            text: turnBriefing(
-              tellPolicy,
+            text: lateBriefing(
               findings.map((row) => rowToReview(row, agentWasToldBefore(row))),
             ),
             mentions: [],
@@ -4010,9 +4016,8 @@ export default async function plugin(bb: BbPluginApi) {
       });
       db.transaction(() => {
         for (const row of findings) markReviewDelivered(row.id, true);
-        if (tellPolicy) recordPolicyTold(thread.id);
       })();
-      if (findings.length > 0) publishThreadChanged(thread.id);
+      publishThreadChanged(thread.id);
     } catch (error) {
       bb.log.warn(`Advisor could not brief the running turn of ${thread.id}: ${describeError(error)}`);
     } finally {
