@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.22
+
+- Configure threads that have no machine or environment, such as personal bot threads on a server-placed provider. Agent configuration failed with "Cannot read properties of null (reading 'id')" (#59). Thanks to @gsxdsm (#60).
+- Add **Hostless reviewer machine ID**, blank by default. Set it to let Advisor review personal bot and server threads from their transcript, on that machine's configured Advisor model and in its personal workspace. The reviewer is asked to use only the transcript; that is an instruction, not a sandbox, and it keeps accept-edits permissions. While the setting is blank, no such review runs and no transcript is sent (#60).
+
+Requires BB 0.49.0 or later and plugin SDK 0.6.132 or later.
+
 ## 0.1.21
 
 - Send queued late findings in an agent-only follow-up after the current turn ends. The answer to your message stays last in its turn. Advisor identifies the reviewer as the sender (#56).
