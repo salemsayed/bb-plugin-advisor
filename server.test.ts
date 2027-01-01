@@ -3461,6 +3461,71 @@ describe("machine-scoped model selection", () => {
       defaultReasoningEffort: "medium" }],
   };
 
+  const bot = { threadId: "thread-bot", projectId: "proj_personal" };
+  const reviewBot = (h: Awaited<ReturnType<typeof loadAdvisor>>["harness"]) =>
+    h.callAgentTool("advisor_review", { focus: "Check this answer." }, bot);
+
+  async function botHost(hostlessHostId = "") {
+    const fixture = await loadAdvisor(BLOCKER_OUTPUT, { hostlessHostId });
+    const { harness } = fixture;
+    harness.sdk.stub("threads.get", async (args: { threadId: string }) => args.threadId === bot.threadId
+      ? { ...await idleThread(args), projectId: bot.projectId, environmentId: null, providerId: "bb--bots" }
+      : idleThread(args));
+    harness.sdk.stub("projects.get", async () => ({ id: bot.projectId, kind: "personal" }));
+    harness.sdk.stub("providers.list", async () => [
+      { ...discoveryProvider("bb--bots"), placement: "server", capabilities: { permissionModes: ["full"] } },
+      discoveryProvider("codex"),
+    ]);
+    harness.sdk.stub("providers.models", async () => ({
+      ...discoveryCatalog, providers: [discoveryProvider("codex")],
+    }));
+    await harness.callRpc("setHostModel", { hostId: "host-test",
+      selection: { providerId: "codex", model: "review-model", reasoningLevel: "medium" } });
+    return fixture;
+  }
+
+  it("configures null bot context without borrowing a machine", async () => {
+    const { harness, spawn } = await botHost();
+    await harness.resolveAgentConfiguration({
+      ...primaryContext, thread: { ...primaryContext.thread, id: bot.threadId },
+      project: { ...primaryContext.project, id: bot.projectId, kind: "personal" },
+      provider: { ...primaryContext.provider, id: "bb--bots" },
+      environment: null, host: null,
+    } as unknown as typeof primaryContext);
+    expect(await reviewBot(harness)).toContain("Hostless reviewer machine");
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it("reviews a cold bot transcript on the explicitly selected personal host", async () => {
+    const { harness, spawn } = await botHost("host-test");
+    expect(await reviewBot(harness)).toContain("Advisor blocker");
+    expect(spawn).toHaveBeenCalledWith(expect.objectContaining({
+      projectId: bot.projectId, lifecycleOwnerThreadId: bot.threadId, visibility: "hidden",
+      providerId: "codex", permissionMode: "accept-edits",
+      environment: { type: "host", hostId: "host-test", workspace: { type: "personal" } },
+      prompt: expect.stringContaining("Transcript-only"),
+    }));
+    expect(spawn.mock.calls[0][0].prompt).not.toContain("WATCHDOG.md");
+  });
+
+  it.each(["host", "project"])("rejects unsafe hostless routing: %s", async (kind) => {
+    const { harness, spawn } = await botHost("host-test");
+    if (kind === "host") {
+      harness.sdk.stub("providers.list", async () => [discoveryProvider("bb--bots")]);
+    } else {
+      harness.sdk.stub("projects.get", async () => ({ kind: "standard" }));
+    }
+    expect(await reviewBot(harness)).toContain("Only personal server threads");
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it("never falls back to a full-access bot when the machine model disappears", async () => {
+    const { harness, spawn } = await botHost("host-test");
+    harness.sdk.stub("providers.models", async () => ({ ...discoveryCatalog, providers: [] }));
+    expect(await reviewBot(harness)).toContain("configured reviewer");
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
   it("bounds a stuck provider without dropping healthy models on either machine", async () => {
     const { harness } = await loadAdvisor(BLOCKER_OUTPUT);
     harness.sdk.stub("hosts.list", async () => [
